@@ -68,6 +68,12 @@ export type AgentsPanel = {
   keepFrom?: number
 }
 
+/**
+ * One step of the main conversation's own task list, as its tools write it; `id` for a
+ * list kept task by task.
+ */
+export type PlanStep = { id?: string; status: 'pending' | 'in_progress' | 'completed' }
+
 // --- the usage view.
 
 /** One rate-limit window as `$.session.usage()` reports it. */
@@ -119,6 +125,8 @@ declare module 'claude-code' {
       flow: Flow | null
       agents: AgentRun[]
       agentsPanel: AgentsPanel
+      /** The main conversation's task list; empty while it keeps none. */
+      plan: PlanStep[]
       now: number
       reading: Reading | null
       current: Current
