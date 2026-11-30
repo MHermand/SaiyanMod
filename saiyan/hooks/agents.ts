@@ -229,12 +229,13 @@ export const stepsOf = (f: Flow, list: AgentRun[]): Flow => {
   return { ...f, total, done }
 }
 
-// The batch drawn from the conversation's own task list, while it keeps one: its steps done out
-// of planned, and finished only once all are and no agent runs. An agent done is not the work done.
+// What the bar draws: the batch while any of its agents runs; once none does, the conversation's
+// own task list while it keeps one, its steps done out of planned, finished only once all are.
+// An agent done is not the work done.
 export const planFlow = (f: Flow, plan: PlanStep[], isBusy: boolean): Drawn => {
-  if (!plan.length) return f
+  if (isBusy || !plan.length) return f
   const done = plan.filter(s => s.status === 'completed').length
-  return { ...f, title: tr().steps, phase: 'delegate', total: plan.length, done, isFinished: done === plan.length && !isBusy, isSteps: true }
+  return { ...f, title: tr().steps, phase: 'delegate', total: plan.length, done, isFinished: done === plan.length, isSteps: true }
 }
 
 // ---------------------------------------------------------------------------

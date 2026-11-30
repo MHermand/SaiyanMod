@@ -587,7 +587,7 @@ export const register: Register = (on, options) => {
     return sent
   })
 
-  // The conversation's own task list, which the agents view counts in place of the agents alone.
+  // The conversation's own task list, which the agents view counts once no agent runs.
   on('tool.call', { tool: PLAN_TOOL }, async ($, e, next) => keepPlan($, e, await next(e), (list, input) => planMoved(planOf(input.items) ?? list, input)))
   on('tool.call', { tool: WRAP_TOOL }, async ($, e, next) => keepPlan($, e, await next(e), list => list.map(s => ({ ...s, status: 'completed' }))))
   on('tool.call', { tool: 'TodoWrite' }, async ($, e, next) => keepPlan($, e, await next(e), (list, input) => planOf(input.todos) ?? list))

@@ -775,14 +775,19 @@ const said = async ($: any) => {
   return t
 }
 
-test('the agents view counts the conversation’s own steps: an agent done is not the work done', FR, async ($, on) => {
+test('the agents view shows the agents while any runs, then the conversation’s own steps: an agent done is not the work done', FR, async ($, on) => {
   const { clock } = engine(on)
   answerTools(on)
   await start($)
   await $.prompt.submit({ text: 'fais le chantier', origin: { kind: 'composer' } } as never)
-  // Six steps planned: two done, the third in progress. Its one agent runs, then finishes.
+  // Six steps planned: two done, the third in progress. While its one agent runs, the agents' own bar.
   await call($, PLAN, { scope: 'first_task', items: steps('completed', 'completed', 'in_progress', 'pending', 'pending', 'pending') })
   await $.agent.spawn(spawn('a1') as never)
+  const busy = await said($)
+  expect(busy).toContain('Agents')
+  expect(busy).toContain('Tâches 0/1')
+  expect(busy).not.toContain('Étapes')
+  // The agent done, the step is not: the steps, and no "Terminé 100%".
   await $.turn.complete({ agentId: 'a1', reason: 'answer', text: 'done' } as never)
   const third = await said($)
   expect(third).toContain('Étapes')
@@ -805,13 +810,15 @@ test('the agents view counts the conversation’s own steps: an agent done is no
   await clock.advance(60_000)
   await $.prompt.submit({ text: 'et ajoute des tests', origin: { kind: 'composer' } } as never)
   expect((await call($, PLAN, { advance: true })).result).toBe('ok')
-  await $.agent.spawn(spawn('a2') as never)
+  // (The message put the bar on the limits, no agent running: back to the agents view to read it.)
+  await command($, 'saiyan', 'agents')
   expect(await said($)).toContain('5/6')
 
-  // The turn's wrap-up checks the list off, but an agent still runs: not done yet.
+  // The turn's wrap-up checks the list off, but an agent still runs: its bar, not done yet.
+  await $.agent.spawn(spawn('a2') as never)
   await call($, WRAP, { recap: 'Fini.' })
   const last = await said($)
-  expect(last).toContain('6/6')
+  expect(last).toContain('Tâches 0/1')
   expect(last).not.toContain('Terminé')
   await $.turn.complete({ agentId: 'a2', reason: 'answer', text: 'done' } as never)
   const done = await mount($)
@@ -832,12 +839,14 @@ test('the terminal’s task lists count too: a whole list rewritten, or tasks ma
   answerTools(on)
   await start($)
   await $.agent.spawn(spawn('a1') as never)
+  await $.turn.complete({ agentId: 'a1', reason: 'answer', text: 'done' } as never)
   await call($, 'TodoWrite', { todos: steps('completed', 'in_progress', 'pending', 'pending') })
   expect(await said($)).toContain('1/4')
 
-  // Tasks made one by one join the list; each is updated by the id its making gave.
+  // An emptied list is no list: the agents' own count. Tasks made one by one join the list;
+  // each is updated by the id its making gave.
   await call($, 'TodoWrite', { todos: [] })
-  expect(await said($)).toContain('Tâches 0/1')
+  expect(await said($)).toContain('Terminé')
   for (let i = 0; i < 3; i++) await call($, 'TaskCreate', { subject: `Step ${i + 1}`, description: '' })
   await call($, 'TaskUpdate', { taskId: '1', status: 'completed' })
   await call($, 'TaskUpdate', { taskId: '2', status: 'in_progress' })
