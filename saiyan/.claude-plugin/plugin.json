@@ -1,6 +1,6 @@
 {
   "name": "saiyan",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "One bar above the prompt with two views: your plan's usage limits and pace, and the subagents' progress with a spiky-haired mascot per model. The ⇄ before the fold toggle switches the view, and a click on the mascot picks the model and effort.",
   "author": {
     "name": "MHermand",

@@ -1,5 +1,5 @@
 // The agents view: words, figures and drawings. Pure: nothing here touches the engine.
-import type { AgentRun, Flow } from '../types'
+import type { AgentRun, Flow, PlanStep } from '../types'
 import { FORM_COLOR } from './mascot'
 import type { Form } from './mascot'
 
@@ -37,6 +37,7 @@ const STRINGS = {
     plan: 'Plan',
     design: 'Design',
     tasks: 'Tasks',
+    steps: 'Steps',
     review: 'Review',
     busy: 'running',
     tier: { light: 'light', medium: 'medium', careful: 'careful', heavy: 'heavy', fable: 'fable', other: 'other' },
@@ -66,6 +67,7 @@ const STRINGS = {
     plan: 'Plan',
     design: 'Conception',
     tasks: 'Tâches',
+    steps: 'Étapes',
     review: 'Revue',
     busy: 'en cours',
     tier: { light: 'light', medium: 'medium', careful: 'careful', heavy: 'heavy', fable: 'fable', other: 'other' },
@@ -95,6 +97,7 @@ const STRINGS = {
     plan: 'Plan',
     design: 'Diseño',
     tasks: 'Tareas',
+    steps: 'Pasos',
     review: 'Revisión',
     busy: 'en curso',
     tier: { light: 'light', medium: 'medium', careful: 'careful', heavy: 'heavy', fable: 'fable', other: 'other' },
@@ -124,6 +127,7 @@ const STRINGS = {
     plan: 'План',
     design: 'Дизайн',
     tasks: 'Задачи',
+    steps: 'Шаги',
     review: 'Ревью',
     busy: 'в работе',
     tier: { light: 'light', medium: 'medium', careful: 'careful', heavy: 'heavy', fable: 'fable', other: 'other' },
@@ -153,6 +157,7 @@ const STRINGS = {
     plan: 'תכנון',
     design: 'עיצוב',
     tasks: 'משימות',
+    steps: 'שלבים',
     review: 'בדיקה',
     busy: 'בעבודה',
     tier: { light: 'קל', medium: 'בינוני', careful: 'זהיר', heavy: 'כבד', fable: 'פייבל', other: 'אחר' },
@@ -192,12 +197,17 @@ export const blank = (): Flow => ({
   tasks: [],
 })
 
-export const label = (f: Flow): string => {
+/** A batch as drawn: from the conversation's own task list, its steps under their own title. */
+export type Drawn = Flow & { isSteps?: true }
+
+export const label = (f: Drawn): string => {
   const s = tr()
   if (f.isFinished) return s.done
   if (f.phase === 'plan') return s.plan
   if (f.phase === 'design') return s.design
   const count = f.total ? `${f.done}/${f.total}` : `${f.running} ${s.busy}`
+  // The steps' title names them already.
+  if (f.isSteps) return count
   return `${f.phase === 'review' ? s.review : s.tasks} ${count}`
 }
 
@@ -217,6 +227,51 @@ export const stepsOf = (f: Flow, list: AgentRun[]): Flow => {
     done += a.status !== 'running' ? planned : a.stepTotal ? Math.min(planned, a.stepDone ?? 0) : 0
   }
   return { ...f, total, done }
+}
+
+// What the bar draws: the batch while any of its agents runs; once none does, the conversation's
+// own task list while it keeps one, its steps done out of planned, finished only once all are.
+// An agent done is not the work done.
+export const planFlow = (f: Flow, plan: PlanStep[], isBusy: boolean): Drawn => {
+  if (isBusy || !plan.length) return f
+  const done = plan.filter(s => s.status === 'completed').length
+  return { ...f, title: tr().steps, phase: 'delegate', total: plan.length, done, isFinished: done === plan.length, isSteps: true }
+}
+
+// ---------------------------------------------------------------------------
+// The conversation's own task list, as its tools write it.
+
+const isStatus = (v: unknown): v is PlanStep['status'] => v === 'pending' || v === 'in_progress' || v === 'completed'
+
+/** A list written whole (`update_plan`'s items, `TodoWrite`'s todos); null when the call carries none. */
+export const planOf = (items: unknown): PlanStep[] | null =>
+  Array.isArray(items) ? items.map((i: { status?: unknown } | null) => ({ status: isStatus(i?.status) ? i.status : 'pending' })) : null
+
+/**
+ * `update_plan` with no list: `done` and `start` name steps from 1; `advance` ends the step
+ * in progress and begins the next pending one.
+ */
+export const planMoved = (plan: PlanStep[], move: { advance?: unknown; done?: unknown; start?: unknown }): PlanStep[] => {
+  const set = (list: PlanStep[], at: number, status: PlanStep['status']) => list.map((s, i) => (i === at ? { ...s, status } : s))
+  let out = plan
+  if (Array.isArray(move.done)) for (const n of move.done) if (typeof n === 'number') out = set(out, n - 1, 'completed')
+  if (move.advance === true) {
+    out = set(out, out.findIndex(s => s.status === 'in_progress'), 'completed')
+    out = set(out, out.findIndex(s => s.status === 'pending'), 'in_progress')
+  }
+  if (typeof move.start === 'number') out = set(out, move.start - 1, 'in_progress')
+  return out
+}
+
+/** A task made on its own (`TaskCreate`) joins the list under the id its making gave. */
+export const planAdded = (plan: PlanStep[], id: unknown): PlanStep[] =>
+  typeof id === 'string' && !plan.some(s => s.id === id) ? [...plan, { id, status: 'pending' }] : plan
+
+/** A task updated by its id (`TaskUpdate`): its new status, or gone once deleted. One never seen made is not counted. */
+export const planSet = (plan: PlanStep[], id: unknown, status: unknown): PlanStep[] => {
+  if (typeof id !== 'string') return plan
+  if (status === 'deleted') return plan.filter(s => s.id !== id)
+  return isStatus(status) ? plan.map(s => (s.id === id ? { ...s, status } : s)) : plan
 }
 
 // Deterministic noise so the dither does not shimmer between redraws.
@@ -263,7 +318,7 @@ const fitText = (s: string, size: number, maxW: number): string => {
 /** Whether the folded agents row at width `W` keeps its title: narrow, it keeps the bar alone. */
 export const rowHasTitle = (W: number): boolean => W >= 250
 
-export const rowSvg = (f: Flow, W: number): string => {
+export const rowSvg = (f: Drawn, W: number): string => {
   // The title takes what it needs, up to 40% of the row; the bar takes the rest. Narrow, the bar
   // takes the row and its pill keeps the count alone when its words would not fit.
   const hasTitle = rowHasTitle(W)

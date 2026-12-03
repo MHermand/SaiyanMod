@@ -757,3 +757,102 @@ test('four agents spawned at once after a prompt all keep their row', FR, async 
   expect(await texts(ui)).not.toContain('Work old')
   await ui.unmount()
 })
+
+// The conversation's own task list, as the desktop app's tools and the terminal's write it.
+const PLAN = 'mcp__ccd_turn__update_plan'
+const WRAP = 'mcp__ccd_turn__wrap_up'
+// Stands for the tools themselves, beneath the mod: each task created gets the next id.
+const answerTools = (on: On) => {
+  let made = 0
+  on('tool.call', (_, e) => ({ result: e.tool === 'TaskCreate' ? { task: { id: String(++made), subject: 'step' } } : 'ok' }) as never)
+}
+const steps = (...statuses: string[]) => statuses.map((status, i) => ({ content: `Step ${i + 1}`, status }))
+const call = ($: any, tool: string, input: object = {}) => $.tool.call({ tool, ...input } as never)
+const said = async ($: any) => {
+  const ui = await mount($, 'terminal')
+  const t = await texts(ui)
+  await ui.unmount()
+  return t
+}
+
+test('the agents view shows the agents while any runs, then the conversation’s own steps: an agent done is not the work done', FR, async ($, on) => {
+  const { clock } = engine(on)
+  answerTools(on)
+  await start($)
+  await $.prompt.submit({ text: 'fais le chantier', origin: { kind: 'composer' } } as never)
+  // Six steps planned: two done, the third in progress. While its one agent runs, the agents' own bar.
+  await call($, PLAN, { scope: 'first_task', items: steps('completed', 'completed', 'in_progress', 'pending', 'pending', 'pending') })
+  await $.agent.spawn(spawn('a1') as never)
+  const busy = await said($)
+  expect(busy).toContain('Agents')
+  expect(busy).toContain('Tâches 0/1')
+  expect(busy).not.toContain('Étapes')
+  // The agent done, the step is not: the steps, and no "Terminé 100%".
+  await $.turn.complete({ agentId: 'a1', reason: 'answer', text: 'done' } as never)
+  const third = await said($)
+  expect(third).toContain('Étapes')
+  expect(third).toContain('2/6')
+  expect(third).toContain('33%')
+  expect(third).not.toContain('Terminé')
+  expect(third).toContain('×1')
+
+  // The next step begins: the one in progress is done.
+  await call($, PLAN, { advance: true })
+  expect(await said($)).toContain('3/6')
+  // Out of order: the fourth done, the sixth begun.
+  await call($, PLAN, { done: [4], start: 6 })
+  expect(await said($)).toContain('4/6')
+  // A subagent's own list is its own.
+  await call($, PLAN, { agentId: 'a1', items: steps('completed') })
+  expect(await said($)).toContain('4/6')
+
+  // A message sent while the work goes on leaves the list as it is.
+  await clock.advance(60_000)
+  await $.prompt.submit({ text: 'et ajoute des tests', origin: { kind: 'composer' } } as never)
+  expect((await call($, PLAN, { advance: true })).result).toBe('ok')
+  // (The message put the bar on the limits, no agent running: back to the agents view to read it.)
+  await command($, 'saiyan', 'agents')
+  expect(await said($)).toContain('5/6')
+
+  // The turn's wrap-up checks the list off, but an agent still runs: its bar, not done yet.
+  await $.agent.spawn(spawn('a2') as never)
+  await call($, WRAP, { recap: 'Fini.' })
+  const last = await said($)
+  expect(last).toContain('Tâches 0/1')
+  expect(last).not.toContain('Terminé')
+  await $.turn.complete({ agentId: 'a2', reason: 'answer', text: 'done' } as never)
+  const done = await mount($)
+  expect(await alts(done)).toContain('Étapes: Terminé, 100%')
+  await done.unmount()
+
+  // The next message starts from no list: its agents are counted as before.
+  await clock.advance(60_000)
+  await $.prompt.submit({ text: 'autre chose', origin: { kind: 'composer' } } as never)
+  await $.agent.spawn(spawn('a3') as never)
+  const next = await said($)
+  expect(next).toContain('Tâches 0/1')
+  expect(next).not.toContain('Étapes')
+})
+
+test('the terminal’s task lists count too: a whole list rewritten, or tasks made and updated one by one', FR, async ($, on) => {
+  engine(on)
+  answerTools(on)
+  await start($)
+  await $.agent.spawn(spawn('a1') as never)
+  await $.turn.complete({ agentId: 'a1', reason: 'answer', text: 'done' } as never)
+  await call($, 'TodoWrite', { todos: steps('completed', 'in_progress', 'pending', 'pending') })
+  expect(await said($)).toContain('1/4')
+
+  // An emptied list is no list: the agents' own count. Tasks made one by one join the list;
+  // each is updated by the id its making gave.
+  await call($, 'TodoWrite', { todos: [] })
+  expect(await said($)).toContain('Terminé')
+  for (let i = 0; i < 3; i++) await call($, 'TaskCreate', { subject: `Step ${i + 1}`, description: '' })
+  await call($, 'TaskUpdate', { taskId: '1', status: 'completed' })
+  await call($, 'TaskUpdate', { taskId: '2', status: 'in_progress' })
+  expect(await said($)).toContain('1/3')
+  // A task deleted leaves the count; one the mod never saw made is not counted.
+  await call($, 'TaskUpdate', { taskId: '3', status: 'deleted' })
+  await call($, 'TaskUpdate', { taskId: '9', status: 'completed' })
+  expect(await said($)).toContain('1/2')
+})

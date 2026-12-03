@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AgentRun, AgentsPanel, Draft, Effort, Family, Flow, Gauge, Lang, Limit, Reading, View } from '../types'
+import type { AgentRun, AgentsPanel, Draft, Effort, Family, Flow, Gauge, Lang, Limit, PlanStep, Reading, View } from '../types'
 import {
   ACCENT,
   agentSvg,
@@ -24,6 +24,11 @@ import {
   isRtl,
   label,
   norm,
+  planAdded,
+  planFlow,
+  planMoved,
+  planOf,
+  planSet,
   progressOf,
   ratio,
   rowHasTitle,
@@ -87,6 +92,7 @@ const flow = atom({ plugin: 'saiyan', key: 'flow' } as const, null)
 const agents = atom({ plugin: 'saiyan', key: 'agents' } as const, [])
 const agentsPanel = atom({ plugin: 'saiyan', key: 'agentsPanel' } as const, { listOffset: 0 })
 const now = atom({ plugin: 'saiyan', key: 'now' } as const, 0)
+const plan = atom({ plugin: 'saiyan', key: 'plan' } as const, [])
 // --- the usage view.
 const reading = atom({ plugin: 'saiyan', key: 'reading' } as const, null)
 // --- the model and the effort: the mascot's form and the quick choice.
@@ -129,6 +135,11 @@ const STEP_TOOL = 'mcp__saiyan__step'
 const STEP_BRIEF = `
 
 Progress reporting: before any other work, call \`${STEP_TOOL}\` with \`total\` (your plan in 3-8 steps) and \`done: 0\`; call it again with \`done\` and a few-word \`note\` as each step finishes. It only draws a progress bar.`
+
+// The main conversation's own task list: the desktop app's tools, which write it whole or
+// move it and check it off as the turn wraps up; the terminal's are named where they are hooked.
+const PLAN_TOOL = 'mcp__ccd_turn__update_plan'
+const WRAP_TOOL = 'mcp__ccd_turn__wrap_up'
 
 // Where a prompt the person sent comes from: their own Enter, the desktop app,
 // the phone bridge or an SDK host. Every other origin is a notification or a message.
@@ -292,6 +303,20 @@ const toggleUnfolded = async ($: EngineInterface): Promise<boolean> => {
 
 const scrollList = ($: EngineInterface, by: number, count: number) =>
   update($, agentsPanel, prev => ({ ...prev, listOffset: Math.max(0, Math.min(count - LIST_ROWS, (prev.listOffset ?? 0) + by)) }))
+
+// What a call of the task tools makes of the conversation's list, once the call is answered:
+// a subagent's list is its own, and a call refused or failed changes nothing.
+const keepPlan = async <R extends { deny?: string; isError?: unknown; result?: unknown }>(
+  $: EngineInterface,
+  e: { agentId?: string },
+  out: R,
+  change: (list: PlanStep[], input: Record<string, unknown>, result: unknown) => PlanStep[],
+): Promise<R> => {
+  if (e.agentId || out.deny !== undefined || out.isError) return out
+  await update($, plan, list => change(list, e as Record<string, unknown>, out.result))
+  redraw($)
+  return out
+}
 
 // ---------------------------------------------------------------------------
 // The usage view.
@@ -557,8 +582,19 @@ export const register: Register = (on, options) => {
     await update($, agentsPanel, () => ({ listOffset: 0, keepIds: running, keepFrom: sentAt }))
     // A message sent: the agents view while any runs, else the limits. A slash command is no message.
     if (!e.command) await followWork($, running.length ? 'agents' : 'usage')
+    // A list all checked off ended with its turn; one still open stays, as it does under the messages.
+    if (!e.command) await update($, plan, list => (list.every(s => s.status === 'completed') ? [] : list))
     return sent
   })
+
+  // The conversation's own task list, which the agents view counts once no agent runs.
+  on('tool.call', { tool: PLAN_TOOL }, async ($, e, next) => keepPlan($, e, await next(e), (list, input) => planMoved(planOf(input.items) ?? list, input)))
+  on('tool.call', { tool: WRAP_TOOL }, async ($, e, next) => keepPlan($, e, await next(e), list => list.map(s => ({ ...s, status: 'completed' }))))
+  on('tool.call', { tool: 'TodoWrite' }, async ($, e, next) => keepPlan($, e, await next(e), (list, input) => planOf(input.todos) ?? list))
+  on('tool.call', { tool: 'TaskCreate' }, async ($, e, next) =>
+    keepPlan($, e, await next(e), (list, _input, result) => planAdded(list, (result as { task?: { id?: unknown } } | undefined)?.task?.id)),
+  )
+  on('tool.call', { tool: 'TaskUpdate' }, async ($, e, next) => keepPlan($, e, await next(e), (list, input) => planSet(list, input.taskId, input.status)))
 
   // A worker's own progress: the call runs in the worker's loop, so agentId names it.
   on('tool.call', { tool: STEP_TOOL }, async ($, e) => {
@@ -1103,7 +1139,7 @@ export const register: Register = (on, options) => {
     const crewButton = <Button key="savvy-agents" label={arrow} plain onPress={() => void toggleUnfolded($)} />
     // Never without a batch: the view falls back to the limits until a subagent has run.
     if (!batch) return below ?? next(e)
-    const f = stepsOf(batch, list)
+    const f = planFlow(stepsOf(batch, list), await read($, plan), isWorking)
     const at = Math.max(await read($, now), ...list.map(a => a.startedAt), 0)
     // Newest first: the bar under each says whether it still runs.
     const shownAgents = [...list].reverse()
